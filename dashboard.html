@@ -210,11 +210,32 @@ const ScoreBar = ({score,color="#34d399"}) => (
 );
 
 // ─── MATCHING DASHBOARD ────────────────────────────────────────────────────────
-function MatchingDashboard({ workers: ACTIVE_WORKERS = WORKERS }) {
+function MatchingDashboard({ workers: ACTIVE_WORKERS = WORKERS, onAbsentChange }) {
   const [selectedDept, setSelectedDept] = useState("Line 1");
   const [absentIds, setAbsentIds] = useState(new Set());
   const [matchResults, setMatchResults] = useState({});
   const [focusId, setFocusId] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResult, setSearchResult] = useState(null); // null=초기, worker=찾음, "none"=없음
+
+  const handleSearch = (q) => {
+    const query = q.trim().toUpperCase();
+    setSearchQuery(q);
+    if (!query) { setSearchResult(null); return; }
+    const found = ACTIVE_WORKERS.find(w => w.id.toUpperCase() === query);
+    if (found) {
+      setSearchResult(found);
+      setSelectedDept(found.dept);
+      setFocusId(null);
+      // 해당 직원 카드가 화면에 보이도록 스크롤 (setTimeout으로 렌더 후 실행)
+      setTimeout(() => {
+        const el = document.getElementById("worker-card-" + found.id);
+        if (el) el.scrollIntoView({behavior:"smooth", block:"center"});
+      }, 100);
+    } else {
+      setSearchResult("none");
+    }
+  };
 
   const deptWorkers = useMemo(() => ACTIVE_WORKERS.filter(w => w.dept === selectedDept), [selectedDept, ACTIVE_WORKERS]);
   const pi = PROCESS_INFO[selectedDept];
@@ -225,9 +246,10 @@ function MatchingDashboard({ workers: ACTIVE_WORKERS = WORKERS }) {
       if (next.has(id)) { next.delete(id); if(focusId===id) setFocusId(null); }
       else next.add(id);
       setMatchResults(batchMatch(next, ACTIVE_WORKERS));
+      if (onAbsentChange) onAbsentChange(next); // CSV 추출용 ref 동기화
       return next;
     });
-  }, [focusId, ACTIVE_WORKERS]);
+  }, [focusId, ACTIVE_WORKERS, onAbsentChange]);
 
   const absentInDept = [...absentIds].filter(id => ACTIVE_WORKERS.find(w=>w.id===id&&w.dept===selectedDept));
 
@@ -240,7 +262,38 @@ function MatchingDashboard({ workers: ACTIVE_WORKERS = WORKERS }) {
   return (
     <div style={{display:"flex",flex:1,overflow:"hidden",minHeight:0}}>
       {/* SIDEBAR */}
-      <div style={{width:190,background:"#0d1117",borderRight:"1px solid #21262d",overflowY:"auto",flexShrink:0}}>
+      <div style={{width:190,background:"#0d1117",borderRight:"1px solid #21262d",display:"flex",flexDirection:"column",flexShrink:0}}>
+        {/* 사번 검색창 */}
+        <div style={{padding:"10px 10px 6px",borderBottom:"1px solid #21262d",flexShrink:0}}>
+          <div style={{position:"relative"}}>
+            <input
+              type="text"
+              placeholder="사번 검색 (예: F0171)"
+              value={searchQuery}
+              onChange={e=>handleSearch(e.target.value)}
+              style={{width:"100%",background:"#161b22",border:"1px solid #30363d",borderRadius:5,
+                padding:"5px 28px 5px 8px",fontSize:10,color:"#e6edf3",outline:"none",boxSizing:"border-box"}}
+            />
+            {searchQuery && (
+              <button onClick={()=>{setSearchQuery("");setSearchResult(null);}}
+                style={{position:"absolute",right:6,top:"50%",transform:"translateY(-50%)",
+                  background:"none",border:"none",color:"#6e7681",cursor:"pointer",fontSize:12,lineHeight:1}}>×</button>
+            )}
+          </div>
+          {searchResult==="none" && (
+            <div style={{marginTop:5,fontSize:9,color:"#f87171",lineHeight:1.4}}>
+              해당 사번을 가진 직원은 없습니다.
+            </div>
+          )}
+          {searchResult && searchResult !== "none" && (
+            <div style={{marginTop:5,fontSize:9,color:"#34d399",lineHeight:1.6}}>
+              ✓ {searchResult.name}<br/>
+              <span style={{color:"#6e7681"}}>{searchResult.dept}</span>
+            </div>
+          )}
+        </div>
+        {/* 부서 목록 */}
+        <div style={{overflowY:"auto",flex:1}}>
         {[["2층 봉제 (A-1)",activeSewing2F],["1층 봉제 (A-2)",activeSewing1F],["기타 공정",activeOther]].map(([label,list])=>(
           <div key={label}>
             <div style={{fontSize:10,color:"#6e7681",padding:"8px 12px 3px",letterSpacing:1.5,textTransform:"uppercase"}}>{label}</div>
@@ -263,6 +316,7 @@ function MatchingDashboard({ workers: ACTIVE_WORKERS = WORKERS }) {
             })}
           </div>
         ))}
+        </div>
       </div>
 
       {/* CENTER: WORKER CARDS */}
@@ -288,9 +342,10 @@ function MatchingDashboard({ workers: ACTIVE_WORKERS = WORKERS }) {
             const recs = matchResults[w.id] || [];
             return (
               <div key={w.id}
+                id={"worker-card-"+w.id}
                 onClick={()=>isAbsent&&setFocusId(isFocus?null:w.id)}
                 style={{background:isAbsent?(isFocus?"#2d1a1a":"#1a1212"):"#161b22",
-                  border:isFocus?"1px solid #f87171":"1px solid #21262d",
+                  border:isFocus?"1px solid #f87171":(searchResult&&searchResult!=="none"&&searchResult.id===w.id?"2px solid #2A8FCB":"1px solid #21262d"),
                   borderRadius:4,padding:"10px 12px",cursor:isAbsent?"pointer":"default",
                   opacity:isAbsent?0.75:1,position:"relative"}}>
                 <button onClick={e=>{e.stopPropagation();toggleAbsent(w.id);}}
@@ -902,6 +957,66 @@ function App() {
     }
   };
 
+  // ── CSV 근태 추출 함수 ──────────────────────────────────────────────────
+  const handleExportCSV = () => {
+    const today = new Date();
+    const dateStr = today.toLocaleDateString("ko-KR",{year:"numeric",month:"2-digit",day:"2-digit"}).replace(/\. /g,"-").replace(/\./g,"");
+    const timeStr = today.toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"});
+
+    const escape = v => `"${String(v||"").replace(/"/g,'""')}"`;
+    const csvRows = [];
+
+    // ── 헤더 (Excel 열기 시 자동 필터 적용 가능) ─────────────────────
+    csvRows.push(["사번(Code)","이름","공정(Dept)","직책(Position)","G레벨","결근여부"].map(escape).join(","));
+
+    // ── 직원 데이터 (원래 순서 그대로) ───────────────────────────────
+    finalWorkers.forEach(w => {
+      const isAbsent = absentIdsRef.current.has(w.id);
+      const grade = w.subLevel && w.subLevel !== w.grade ? w.subLevel : w.grade;
+      csvRows.push([
+        escape(w.id),
+        escape(w.name),
+        escape(w.dept),
+        escape(w.position),
+        escape(grade),
+        escape(isAbsent ? "X" : "O")
+      ].join(","));
+    });
+
+    // ── 하단 요약: 공정별 결근 현황 ──────────────────────────────────
+    csvRows.push(["","","","","",""].join(","));
+    csvRows.push([escape("=== 공정별 요약 ==="),"","","","",""].join(","));
+    csvRows.push([escape("공정"),escape("총인원"),escape("결근"),escape("출근"),escape("결근율"),""].join(","));
+    const deptSummary = {};
+    finalWorkers.forEach(w => {
+      if (!deptSummary[w.dept]) deptSummary[w.dept] = {total:0, absent:0};
+      deptSummary[w.dept].total++;
+      if (absentIdsRef.current.has(w.id)) deptSummary[w.dept].absent++;
+    });
+    Object.entries(deptSummary)
+      .sort((a,b) => a[0].localeCompare(b[0]))
+      .forEach(([dept,{total,absent}]) => {
+        const rate = total > 0 ? ((absent/total)*100).toFixed(1)+"%" : "0%";
+        csvRows.push([escape(dept),total,absent,total-absent,escape(rate),""].join(","));
+      });
+    const totalAbsent = absentIdsRef.current.size;
+    const totalAll = finalWorkers.length;
+    csvRows.push(["","","","","",""].join(","));
+    csvRows.push([escape("전체 합계"),totalAll,totalAbsent,totalAll-totalAbsent,escape(((totalAbsent/totalAll)*100).toFixed(1)+"%"),""].join(","));
+
+    const csvContent = "\uFEFF" + csvRows.join("\n");
+    const blob = new Blob([csvContent], {type:"text/csv;charset=utf-8;"});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `AJS_근태_${dateStr}_${timeStr.replace(":","")}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // 결근 ID를 ref로도 관리 (CSV 추출 시 closure 문제 방지)
+  const absentIdsRef = React.useRef(new Set());
+
   // 매칭시스템: 직원 목록만 필요 (absentDays는 매칭에 불필요)
   const finalWorkers = activeWorkers;
 
@@ -969,6 +1084,14 @@ function App() {
         </div>
         {/* 우측: 파일 업로드 + 날짜 */}
         <div style={{display:"flex",alignItems:"center",gap:12}}>
+          {/* CSV 추출 버튼 */}
+          <button onClick={handleExportCSV}
+            style={{display:"flex",alignItems:"center",gap:6,cursor:"pointer",
+              background:"#161b22",border:"1px solid #30363d",borderRadius:5,padding:"4px 10px",fontSize:10,
+              color:"#8b949e",outline:"none"}}>
+            <span style={{color:"#34d399"}}>📥</span>
+            <span>근태 데이터 추출</span>
+          </button>
           {/* 파일1 업로드 */}
           <label style={{display:"flex",alignItems:"center",gap:6,cursor:"pointer",
             background:"#161b22",border:"1px solid #30363d",borderRadius:5,padding:"4px 10px",fontSize:10}}>
@@ -991,7 +1114,7 @@ function App() {
       {/* MAIN */}
       <div style={{flex:1,display:"flex",overflow:"hidden",minHeight:0}}>
         {mainTab==="matching"
-          ?<MatchingDashboard workers={finalWorkers}/>
+          ?<MatchingDashboard workers={finalWorkers} onAbsentChange={ids=>{absentIdsRef.current=ids;}}/>
           :<HRDashboard workers={finalWorkers} absenceRates={hrAbsenceRates} workerAbsMap={hrWorkerAbsence}/>}
       </div>
     </div>
